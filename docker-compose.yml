@@ -1,0 +1,14 @@
+version: '3.8'
+services:
+  vnx-scanner:
+    build: .
+    container_name: vnx_trading_bot
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - TZ=Asia/Ho_Chi_Minh
+    # Mount Volume: Đồng bộ thư mục code bên ngoài vào trong Container
+    # Giúp Database không bị mất khi khởi động lại Container
+    volumes:
+      - .:/app

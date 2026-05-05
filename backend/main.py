@@ -45,7 +45,7 @@ def daily_scan_task():
         db.close()
 
 scheduler = BackgroundScheduler()
-scheduler.add_job(daily_scan_task, 'cron', day_of_week='mon-fri', hour=14, minute=30)
+scheduler.add_job(daily_scan_task, 'cron', day_of_week='mon-fri', hour=15, minute=00)
 
 # =====================================================================
 # QUẢN LÝ VÒNG ĐỜI HỆ THỐNG
