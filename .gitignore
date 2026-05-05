@@ -1,0 +1,12 @@
+# Môi trường ảo & Cache
+venv/
+__pycache__/
+*.pyc
+
+# Database & Data trạng thái cục bộ
+*.db
+backtest_data.json
+backtest_status.json
+
+# Biến môi trường (Nếu sau này anh dùng file .env chứa API Key)
+.env

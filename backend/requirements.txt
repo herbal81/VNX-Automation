@@ -1,0 +1,6 @@
+pandas
+vnstock3
+pandas-ta
+requests
+ipython
+liveserver
