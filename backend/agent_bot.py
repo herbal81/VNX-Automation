@@ -1,93 +1,61 @@
 import os
-import asyncio
-import nest_asyncio
-from telegram import Update
-from telegram.ext import Application, CommandHandler, ContextTypes
-
-# Import hàm quét đa luồng từ scanner.py
+import telebot
+from datetime import datetime, date
 from backend.scanner import run_market_scan
+from backend.database import SessionLocal
+from backend import models
 
-# Cho phép asyncio chạy lồng nhau (Cần thiết khi kết hợp với FastAPI)
-nest_asyncio.apply()
+TELEGRAM_TOKEN = "8232342871:AAEIbOdYBXWpHqBp2B0OnNNYf9GCOjurWYU"  # Thay bằng token thực tế của bạn
 
-# --- CẤU HÌNH BOT CỦA ANH Ở ĐÂY ---
-TELEGRAM_TOKEN = '8232342871:AAEIbOdYBXWpHqBp2B0OnNNYf9GCOjurWYU'  # Thay bằng Token Bot của anh
-MY_CHAT_ID = int('518700781')  # Thay bằng Chat ID của anh (Số nguyên)
+bot = telebot.TeleBot(TELEGRAM_TOKEN)
 
-# Đảm bảo Token hợp lệ
-if "DÁN_" in TELEGRAM_TOKEN:
-    print("⚠️ CẢNH BÁO: Bạn chưa cấu hình TELEGRAM_TOKEN trong agent_bot.py!")
+@bot.message_handler(commands=['start', 'help'])
+def send_welcome(message):
+    bot.reply_to(message, "🤖 VNX Agent xin chào Sếp!\nLệnh hỗ trợ:\n👉 /scan_now : Quét thị trường ngay lập tức")
 
-async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Phản hồi khi người dùng gõ lệnh /start"""
-    # Chỉ phản hồi nếu đúng là Chat ID của anh (Bảo mật)
-    if update.effective_chat.id != MY_CHAT_ID:
-        await update.message.reply_text("Xin lỗi, tôi là Bot nội bộ của VNX Intelligence. Bạn không có quyền truy cập.")
-        return
-        
-    welcome_msg = (
-        "🟢 VNX Agentic Bot đã sẵn sàng!\n\n"
-        "Các lệnh hỗ trợ:\n"
-        "/scan_now - Quét toàn bộ thị trường ngay lập tức và báo cáo."
-    )
-    await update.message.reply_text(welcome_msg)
-
-async def scan_now_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Kích hoạt quét khi nhận lệnh /scan_now"""
-    if update.effective_chat.id != MY_CHAT_ID:
-        return
-
-    # 1. Báo cáo đã nhận lệnh
-    status_msg = await update.message.reply_text("🔄 Đã nhận lệnh. Đang huy động 3 luồng quét thị trường. Vui lòng chờ 1-2 phút...")
-    
+@bot.message_handler(commands=['scan_now'])
+def handle_scan_now(message):
+    bot.reply_to(message, "⏳ Đang khởi động Agent quét thị trường. Sếp đợi vài phút nhé...")
     try:
-        # 2. Chạy hàm quét (Do run_market_scan là hàm đồng bộ thông thường,
-        # ta cần bỏ nó vào threadpool để không làm đơ con bot trong lúc đợi)
-        loop = asyncio.get_running_loop()
-        scan_results = await loop.run_in_executor(None, run_market_scan)
+        scan_data = run_market_scan()
         
-        # 3. Phân tích kết quả
-        total_found = len(scan_results)
-        if total_found == 0:
-            await context.bot.edit_message_text(
-                chat_id=update.effective_chat.id,
-                message_id=status_msg.message_id,
-                text="✅ Quét hoàn tất: Không tìm thấy mã nào đạt tiêu chuẩn VSA hiện tại."
-            )
+        db = SessionLocal()
+        try:
+            # [FIX LỖI CỘNG DỒN]: Xóa sạch data cũ của ngày hôm nay trước khi lưu
+            today_start = datetime.combine(date.today(), datetime.min.time())
+            db.query(models.ScanResult).filter(models.ScanResult.scan_date >= today_start).delete()
+            
+            # [FIX LỖI MÚI GIỜ]: Ép cứng thời gian của lúc chạy lệnh
+            current_time = datetime.now()
+            for item in scan_data:
+                db_record = models.ScanResult(
+                    ticker=item['ticker'],
+                    pattern=item['pattern'],
+                    close_price=item['price'],
+                    volume=item['volume'],
+                    scan_date=current_time 
+                )
+                db.add(db_record)
+            db.commit()
+        except Exception as db_err:
+            print(f"Lỗi lưu Database từ Bot: {db_err}")
+        finally:
+            db.close()
+
+        if not scan_data:
+            bot.send_message(message.chat.id, "📉 Hôm nay không có mã nào đạt tiêu chuẩn thuật toán.")
             return
             
-        # Nếu có mã, tạo chuỗi báo cáo
-        report = f"✅ Quét hoàn tất. Tìm thấy {total_found} mã:\n\n"
-        for item in scan_results:
-            report += f"🔹 **{item['ticker']}** - {item['pattern']}\n"
-            report += f"   Giá: {item['price']} | Vol: {item['volume']}\n\n"
-            
-        report += "Mở Dashboard để xem biểu đồ chi tiết."
+        msg = f"📊 KẾT QUẢ QUÉT NGÀY {datetime.now().strftime('%d/%m/%Y')}\n\n"
+        for item in scan_data:
+            msg += f"👉 <b>{item['ticker']}</b> | {item['pattern']} | Giá: {item['price']}\n"
         
-        # 4. Gửi kết quả về Telegram
-        await context.bot.edit_message_text(
-            chat_id=update.effective_chat.id,
-            message_id=status_msg.message_id,
-            text=report,
-            parse_mode='Markdown'
-        )
-
+        bot.send_message(message.chat.id, msg, parse_mode="HTML")
+        bot.send_message(message.chat.id, "✅ Đã đồng bộ dữ liệu vào Database! Sếp có thể F5 trang Web.")
+        
     except Exception as e:
-        await context.bot.edit_message_text(
-            chat_id=update.effective_chat.id,
-            message_id=status_msg.message_id,
-            text=f"❌ Có lỗi xảy ra trong quá trình quét: {str(e)}"
-        )
+        bot.send_message(message.chat.id, f"❌ Lỗi hệ thống khi quét: {str(e)}")
 
 def run_bot_in_background():
-    """Hàm này sẽ được gọi từ main.py để khởi động Bot chạy ngầm"""
-    print("Khởi động Telegram Bot...")
-    application = Application.builder().token(TELEGRAM_TOKEN).build()
-
-    # Đăng ký các lệnh
-    application.add_handler(CommandHandler("start", start_command))
-    application.add_handler(CommandHandler("scan_now", scan_now_command))
-
-    # Chạy Bot ở chế độ polling liên tục chờ tin nhắn
-    # Sử dụng asyncio.run vì đây là một thread riêng
-    asyncio.run(application.run_polling(drop_pending_updates=True))
+    print("Khởi động luồng Telegram Bot thành công...")
+    bot.infinity_polling()

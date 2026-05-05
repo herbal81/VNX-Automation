@@ -1,6 +1,7 @@
 import os
 import json
 import time
+import threading
 import numpy as np
 import pandas as pd
 from vnstock import Quote
@@ -12,7 +13,6 @@ from backend.models import ScanResult
 os.environ['VNSTOCK_API_KEY'] = 'vnstock_5744bbfbd019e8b46b5f8dadc2513279'
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-# [NÂNG CẤP LÕI]: Lưu trạng thái trên RAM (In-Memory) để tránh kẹt file trên Windows
 BACKTEST_STATUS = {
     "progress": 0,
     "status": "idle",
@@ -24,7 +24,6 @@ def update_status(progress, status="running", msg=""):
     BACKTEST_STATUS["progress"] = progress
     BACKTEST_STATUS["status"] = status
     BACKTEST_STATUS["message"] = msg
-    # In trực tiếp ra Terminal màn hình đen để anh giám sát
     print(f"[Tiến trình Backtest] {progress}% - {msg}") 
 
 def apply_vectorized_strategy(df, pattern):
@@ -84,7 +83,6 @@ def process_single_backtest(task_data):
         
         return {"ticker": ticker, "pattern": pattern, "trades": trades}
     except Exception as e:
-        print(f"Lỗi tải mã {ticker}: {e}")
         return None
 
 def get_todays_tasks_from_db():
@@ -96,6 +94,16 @@ def get_todays_tasks_from_db():
         return [{"ticker": k, "pattern": v} for k, v in tasks_dict.items()]
     finally:
         db.close()
+
+class BacktestWorker(threading.Thread):
+    def __init__(self, task_data):
+        super().__init__()
+        self.task_data = task_data
+        self.result = None
+        self.daemon = True
+
+    def run(self):
+        self.result = process_single_backtest(self.task_data)
 
 def run_system_backtest():
     try:
@@ -115,11 +123,20 @@ def run_system_backtest():
         completed = 0
         
         for task in tasks_to_test:
-            res = process_single_backtest(task)
-            completed += 1
-            
-            current_progress = int((completed / total_tasks) * 100)
             ticker_name = task['ticker']
+            
+            worker = BacktestWorker(task)
+            worker.start()
+            worker.join(timeout=15.0)
+            
+            if worker.is_alive():
+                print(f"⚠️ VNStock treo API ở mã {ticker_name}. Tự động bỏ qua.")
+                res = None
+            else:
+                res = worker.result
+
+            completed += 1
+            current_progress = int((completed / total_tasks) * 100)
             update_status(current_progress, "running", f"Đã xử lý xong {ticker_name} ({completed}/{total_tasks} mã)...")
             
             if res and not res['trades'].empty:
@@ -141,8 +158,9 @@ def run_system_backtest():
                     "Win Rate (%)": round(win_rate, 2),
                     "Lãi TB T+3 (%)": round(avg_pct, 2)
                 })
-            # Nghỉ nhịp siêu ngắn để không làm nghẽn kết nối VNStock
-            time.sleep(0.3) 
+            
+            # [ĐÃ FIX API LIMIT]: Nghỉ 1.1 giây mỗi mã để trốn bộ đếm của VNStock
+            time.sleep(1.1) 
 
         if not all_trades_dict:
             update_status(100, "completed", "Không tìm thấy lệnh nào phù hợp.")

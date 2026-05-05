@@ -2,7 +2,9 @@ const API_BASE = "http://127.0.0.1:8000";
 
 async function loadDashboard() {
     try {
-        const res = await fetch(`${API_BASE}/api/results/today`);
+        // [FIX BỘ NHỚ ĐỆM]: Thêm timestamp để ép trình duyệt luôn lấy data mới nhất
+        const noCacheUrl = `${API_BASE}/api/results/today?t=${new Date().getTime()}`;
+        const res = await fetch(noCacheUrl, { cache: "no-store" });
         const data = await res.json();
         
         document.getElementById('scan-date').innerText = data.date;
@@ -42,12 +44,10 @@ async function loadDashboard() {
     }
 }
 
-// [ĐÃ FIX]: Xóa Modal Widget, mở thẳng URL của TradingView cực kỳ ổn định
 function openChart(ticker) {
     window.open(`https://vn.tradingview.com/chart/?symbol=HOSE:${ticker}`, '_blank');
 }
 
-// Cập nhật đồng hồ hệ thống
 function updateTime() {
     const now = new Date();
     const options = { hour: '2-digit', minute: '2-digit', second: '2-digit', day: '2-digit', month: '2-digit', year: 'numeric' };
@@ -56,5 +56,4 @@ function updateTime() {
 setInterval(updateTime, 1000);
 updateTime();
 
-// Khởi chạy khi tải trang
 loadDashboard();

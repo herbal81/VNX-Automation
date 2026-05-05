@@ -1,86 +1,94 @@
-import pandas as pd
-import pandas_ta as ta
-from vnstock import Listing, Quote 
-import requests
-import time
 import os
-import random
 import json
+import time
+import pandas as pd
+import numpy as np
+from vnstock import Quote
 from datetime import datetime
-from concurrent.futures import ProcessPoolExecutor, as_completed
-
-from backend.algorithms import check_vsa_patterns 
 
 os.environ['VNSTOCK_API_KEY'] = 'vnstock_5744bbfbd019e8b46b5f8dadc2513279'
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+TICKERS_FILE = os.path.join(BASE_DIR, "liquid_tickers.json")
 
-# --- CẤU HÌNH TELEGRAM ---
-TELEGRAM_TOKEN = 'YOUR_BOT_TOKEN'
-TELEGRAM_CHAT_ID = 'YOUR_CHAT_ID'
+def load_tickers():
+    if os.path.exists(TICKERS_FILE):
+        with open(TICKERS_FILE, "r") as f:
+            return json.load(f)
+    return ["SSI", "FPT", "VCB", "HDB", "SGR"] 
 
-def send_telegram(message):
-    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage?chat_id={TELEGRAM_CHAT_ID}&text={message}"
-    requests.get(url)
-
-# =====================================================================
-# HÀM WORKER: Xử lý độc lập cho từng mã
-# =====================================================================
-def process_single_ticker(ticker):
-    time.sleep(random.uniform(1.0, 2.5)) 
+def detect_patterns(df):
+    if df is None or len(df) < 21:
+        return None
+        
+    df.columns = [col.lower() for col in df.columns]
+    now = datetime.now()
+    current_hour = now.hour
     
-    try:
-        quote = Quote(symbol=ticker, source='VCI')
-        df = quote.history(start='2024-01-01', end='2026-12-31', interval='1D')
+    last_candle_date = pd.to_datetime(df['time'].iloc[-1]).date()
+    if last_candle_date == now.date() and current_hour < 15:
+        df = df.iloc[:-1]
         
-        found_pattern = check_vsa_patterns(df)
-        
-        if found_pattern:
-            time.sleep(1.1) 
-            return {
-                "ticker": ticker,
-                "pattern": found_pattern,
-                "price": float(df.iloc[-1]['close']),
-                "volume": float(df.iloc[-1]['volume'])
-            }
-            
-        time.sleep(1.1)
-        return None
-        
-    except Exception as e:
-        if "Rate Limit" in str(e):
-            print(f"⚠️ Worker báo: Bị chặn Rate Limit ở {ticker}. Đang nghỉ 60s...")
-            time.sleep(60)
-            return process_single_ticker(ticker)
+    if len(df) < 21:
         return None
 
-# =====================================================================
-# HÀM CHÍNH - NƠI BACKEND GỌI VÀO
-# =====================================================================
+    df['ma20'] = df['close'].rolling(window=20).mean()
+    df['avg_vol_20'] = df['volume'].rolling(window=20).mean()
+    
+    last_row = df.iloc[-1]
+    prev_row_1 = df.iloc[-2]
+    prev_row_2 = df.iloc[-3]
+    
+    patterns = []
+    
+    is_uptrend = last_row['close'] > last_row['ma20']
+    is_down_bar = last_row['close'] <= prev_row_1['close']
+    narrow_spread = (last_row['high'] - last_row['low']) < (prev_row_1['high'] - prev_row_1['low'])
+    is_drying_vol = (last_row['volume'] < prev_row_1['volume']) and (last_row['volume'] < prev_row_2['volume']) and (last_row['volume'] < last_row['avg_vol_20'] * 0.7)
+    
+    if is_uptrend and is_down_bar and narrow_spread and is_drying_vol:
+        patterns.append("No Supply Bar")
+        
+    highest_20 = df['high'].iloc[-21:-1].max()
+    is_price_breakout = last_row['close'] > highest_20
+    is_vol_breakout = last_row['volume'] > (last_row['avg_vol_20'] * 1.5)
+    
+    if is_price_breakout and is_vol_breakout:
+        patterns.append("Breakout Volume")
+        
+    if patterns:
+        return {
+            "pattern": " + ".join(patterns),
+            "price": float(last_row['close']),
+            "volume": int(last_row['volume'])
+        }
+    return None
+
 def run_market_scan():
-    print(f"[{datetime.now()}] Bắt đầu quy trình quét ĐA LUỒNG...")
-    scan_results_list = []
+    tickers = load_tickers()
+    results = []
     
-    # 1. Đọc danh sách mã đã lọc
-    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-    TICKER_FILE = os.path.join(BASE_DIR, "liquid_tickers.json")
-
-    if not os.path.exists(TICKER_FILE):
-        print(f"Lỗi: Không tìm thấy file {TICKER_FILE}. Hãy chạy file update_universe.py trước!")
-        return []
+    for ticker in tickers:
+        try:
+            quote = Quote(symbol=ticker, source='VCI')
+            today_str = datetime.now().strftime('%Y-%m-%d')
+            df = quote.history(start='2025-01-01', end=today_str, interval='1D')
+            
+            pattern_data = detect_patterns(df)
+            if pattern_data:
+                results.append({
+                    "ticker": ticker,
+                    "pattern": pattern_data["pattern"],
+                    "price": pattern_data["price"],
+                    "volume": pattern_data["volume"]
+                })
+        except Exception as e:
+            pass # Bỏ qua lỗi kết nối và chạy tiếp
+            
+        # [ĐÃ FIX API LIMIT]: Nghỉ 1.1 giây mỗi mã để trốn bộ đếm của VNStock
+        time.sleep(1.1) 
         
-    with open(TICKER_FILE, 'r') as f:
-        HOSE_TICKERS = json.load(f)
-        
-    print(f"Đã nạp {len(HOSE_TICKERS)} mã thanh khoản cao. Đang phân bổ cho các Worker...")
+    return results
 
-    # 2. KHỞI TẠO ĐA LUỒNG (3 Workers)
-    with ProcessPoolExecutor(max_workers=3) as executor:
-        future_to_ticker = {executor.submit(process_single_ticker, ticker): ticker for ticker in HOSE_TICKERS}
-        
-        for future in as_completed(future_to_ticker):
-            result = future.result()
-            if result:
-                scan_results_list.append(result)
-                print(f"  -> [Luồng báo về] Tìm thấy {result['ticker']}: {result['pattern']}")
-
-    print(f"[{datetime.now()}] Quét hoàn tất. Tìm thấy tổng cộng {len(scan_results_list)} mã đạt chuẩn.")
-    return scan_results_list
+if __name__ == "__main__":
+    res = run_market_scan()
+    print(res)
