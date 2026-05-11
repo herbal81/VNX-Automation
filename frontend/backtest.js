@@ -1,4 +1,4 @@
-const API_BASE = "http://127.0.0.1:8000";
+const API_BASE = "";
 let backtestData = null; // Biến toàn cục lưu data
 let pollingInterval;     // Biến toàn cục để theo dõi tiến độ
 
